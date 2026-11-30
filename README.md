@@ -1,164 +1,224 @@
 # Bambu RFID Tag Manager (macOS)
 
-A small Mac app for cloning **Bambu Lab filament RFID tags** onto blank magic
-cards with a [Proxmark3](https://github.com/RfidResearchGroup/proxmark3). Browse
-the whole community tag library by material, type and colour, put the one you
-want on a magic card, and the printer's AMS reads it like a genuine spool.
-
-The tag data comes from the community
+A small, friendly macOS app for cloning **Bambu Lab filament RFID tags** onto
+magic MIFARE Classic 1K cards (Gen1a, or Gen2 CUID/FUID) with a **Proxmark3**,
+and for **sharing** new genuine tags back to the community
 [Bambu-Lab-RFID-Library](https://github.com/queengooborg/Bambu-Lab-RFID-Library).
 
----
-
-## What you need
-
-- A Mac running **macOS 13 or newer**.
-- A **Proxmark3** (any model — a cheap "Easy" clone is fine).
-- Blank **magic MIFARE Classic 1K** cards: **Gen1a**, or **Gen2 / CUID / FUID**.
-  (The app handles either.)
+Browse the whole library by material → type → colour, see which ones you've
+already cloned, write a card in a couple of clicks, and queue up genuine tags to
+contribute as a single pull request.
 
 ---
 
-## Setup
+## Quick start (one command)
 
-Open the **Terminal** app (press ⌘Space, type "Terminal", Enter) and paste each
-block below in order. You can copy a whole block at once.
-
-### 1. Install Homebrew (the macOS package manager)
-
-If you're not sure whether you already have it, running this again is harmless.
-
-```bash
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-```
-
-When it finishes it may print two lines starting with `eval` to "add Homebrew to
-your PATH". If it does, copy and run those two lines. Then continue.
-
-### 2. Install the build tools and the Proxmark3
-
-```bash
-# Apple's command-line build tools (gives you the Swift compiler). If a window
-# pops up, click Install and wait for it to finish, then re-run this line.
-xcode-select --install
-
-# The Proxmark3 client. This compiles from source, so it can take 5–10 minutes.
-brew install --with-generic RfidResearchGroup/proxmark3/proxmark3
-```
-
-Then, **with the Proxmark3 plugged in**, flash its firmware so the client and
-firmware match:
-
-```bash
-pm3-flash-all
-```
-
-### 3. Download this app
+Open **Terminal** and paste this. It installs everything (Homebrew, the Swift
+tools, the Proxmark3 client), builds the app, and drops it in your Applications
+folder:
 
 ```bash
 cd ~/Downloads
 git clone https://github.com/lawyerinspace/mac-bambu-rfid-tag-manager.git
 cd mac-bambu-rfid-tag-manager
+chmod +x install.sh build-app.sh
+./install.sh
 ```
 
-### 4. Build the app
+That's it — **Filament Tags** will open from `/Applications`.
+
+> If a dialog pops up asking to install the Xcode command line tools, finish
+> that, then run `./install.sh` again.
+
+### What `install.sh` does
+
+1. Installs **Homebrew** if you don't have it.
+2. Installs the **Swift toolchain** (Xcode command line tools).
+3. Installs the **Proxmark3 client** (`RfidResearchGroup/proxmark3`).
+4. Builds the app with `build-app.sh`.
+5. Copies `FilamentTags.app` to `/Applications` and launches it.
+
+It's safe to re-run — it skips anything already installed.
+
+### Flashing the Proxmark3 (only if needed)
+
+The app needs the Proxmark3 **client** and its **firmware** to be the same
+version. If you hit something like *"firmware too big for 256KB"* (common on a
+Proxmark3 Easy), connect the device and run:
 
 ```bash
+pm3-flash-all
+```
+
+For a non-RDV4 board such as a Proxmark3 Easy, install the generic build first:
+
+```bash
+HOMEBREW_PROXMARK3_PLATFORM=PM3GENERIC brew reinstall RfidResearchGroup/proxmark3/proxmark3
+pm3-flash-all
+```
+
+---
+
+## Manual setup (if you'd rather do it step by step)
+
+```bash
+# 1. Homebrew
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+
+# 2. Swift tools
+xcode-select --install
+
+# 3. Proxmark3 client
+brew install RfidResearchGroup/proxmark3/proxmark3
+
+# 4. Get the app and build it
+cd ~/Downloads
+git clone https://github.com/lawyerinspace/mac-bambu-rfid-tag-manager.git
+cd mac-bambu-rfid-tag-manager
 ./build-app.sh
-```
 
-This creates **FilamentTags.app** in the current folder.
-
-### 5. Move it to your Applications folder
-
-```bash
+# 5. Move it to Applications
 cp -R FilamentTags.app /Applications/
 open /Applications/FilamentTags.app
 ```
 
-That's it — the app is now in Launchpad and Spotlight as **Filament Tags**.
+Always run the **`.app`**, not the bare binary — a bare SwiftPM executable has no
+bundle identifier, so macOS warns and the window may not come forward.
+
+**Requirements:** macOS 13+, a Proxmark3 with the Iceman/RRG client, and Gen1a
+or Gen2 (CUID/FUID) MIFARE Classic 1K magic cards at 13.56 MHz.
 
 ---
 
 ## Using it
 
-1. Plug in the Proxmark3 and put **one** blank magic card flat on the HF antenna.
-   (Keep real spools away — a second tag nearby causes errors.)
-2. In the app, pick a **material** on the left, then a **type**, then a **colour**.
-3. Click **Write**. The app works out whether the card is Gen1a or Gen2 and
-   writes it the right way, then reads the card back to confirm.
-4. A green message means it's done. Put the card on your spool and the AMS will
-   read it.
+### Browse and clone
 
-The app remembers which tags you've already cloned, so it offers a fresh one
-each time. The **My tags** button shows everything you've written.
+1. **Pick a filament.** The left rails are material → type (PLA → Basic, Matte,
+   Silk…). Star a material to pin it under **Favourites**. The **All / 1 kg only**
+   toggle filters by spool size.
+2. **Pick a colour.** Each tile shows the real colour and a **"N cloned"** chip;
+   an **"all used"** chip means you've cloned every tag for that colour. The
+   bottom bar shows which tag will be written (newest unused by default — click
+   the UID to choose another).
+3. **Place a magic card** on the reader. The app watches the reader on a timer
+   and shows what's on it, so you can **Write** without scanning first.
+4. **Write.** The method follows the card: Gen1a → `hf mf cload`, Gen2/CUID/FUID
+   → `hf mf restore --force`. The app re-reads to **verify** the UID, then marks
+   it used. Your cloned tags live in the **My tags** drawer.
 
-### Settings (⌘,)
+Keep real spools (they carry a tag at each end) away from the reader — only one
+tag at a time.
 
-- **proxmark3 client** — leave blank; the app finds it automatically.
-- **Reader** — how often the app checks for a card (default every 5 seconds).
-- **Tag holder** — a `.3mf` template to open in Bambu Studio with the label
-  ready to paste (for printing a little holder for the card).
-- **GitHub token** — optional; only needed to share a scanned tag back to the
-  community library as a pull request.
+### Share genuine tags (contribute to the library)
+
+When a **genuine** Bambu tag is on the reader, the bottom bar shows a
+**Share tag** button. It adds the tag to a **Share queue** drawer:
+
+1. Each tag is read in about **5 seconds** — the app derives the tag's keys from
+   its UID, authenticates, and dumps it. As soon as it's captured, **you can
+   remove the tag**.
+2. Keep placing tags and hitting **Add the tag on the reader** to queue several.
+3. For each, pick the **colour name** from the dropdown (existing colours for
+   that material + type) or type a new one.
+4. The drawer shows your **GitHub sign-in** status. With a token set (Settings),
+   hit **Submit** to open **one pull request** with every queued tag.
+
+The queue is saved to disk, so it survives quitting the app. A tag that isn't a
+genuine Bambu tag simply won't read — there's no slow key-cracking fallback.
 
 ---
 
-## Updating to a newer version
+## Settings
 
-```bash
-cd ~/Downloads/mac-bambu-rfid-tag-manager
-git pull
-./build-app.sh
-rm -rf /Applications/FilamentTags.app && cp -R FilamentTags.app /Applications/
-killall Dock      # refreshes the Dock icon
-```
+- **Proxmark3 client** — path (blank = auto-detect) and a live found/not-found dot.
+- **Reader** — watch for a card automatically, and how often (2–60 s).
+- **Tag holder** — a `.3mf` template; **Print holder** opens a copy in Bambu
+  Studio and copies the label to the clipboard (double-click the placeholder and
+  paste).
+- **GitHub** — a personal access token, stored in your login **Keychain**. A
+  token with no scopes lifts the 60/hour browsing limit; to open pull requests,
+  use a token that can fork public repos (classic `public_repo`, or fine-grained
+  with Contents + Pull requests).
+
+---
+
+## How tag sharing works (the fast path)
+
+Bambu tags are MIFARE Classic 1K cards whose sector keys are **derived from the
+tag's UID** with HKDF-SHA256 and a published master key (the same scheme the
+printer uses). This app computes those keys directly, so reading a genuine tag is
+a quick authenticated dump — no brute-force key recovery. The derivation is
+in `BambuKeys.swift`; it only works on Bambu filament tags.
+
+---
+
+## Staying up to date
+
+- The app ships an index of every tag (names, UIDs, colours, dates — no dump
+  data), so it opens instantly and works offline.
+- On launch it compares the repo's current commit with the one the index was
+  built from. If they match, nothing else is fetched.
+- If the repo moved on, expanding a material finds new types, and selecting a
+  type fetches that type's folder (finds new tags). Fetching per type matters:
+  PLA alone is ~7 MB as one listing, past GitHub's truncation limit.
+- A tag's dump and key are downloaded only when you write it, then cached under
+  `~/.proxmark3/ui/`. The ↻ button in the bottom bar re-checks GitHub.
 
 ---
 
 ## Troubleshooting
 
-- **"cannot communicate with the Proxmark3 … version … not the one expected"** —
-  the client and firmware are different versions. Run `pm3-flash-all` again with
-  the device plugged in.
-- **The app icon is a plain grey box** — move the app out of Applications and
-  back, or log out and in; macOS caches old icons.
-- **A write fails with "Multiple tags detected"** — another tag (often the real
-  spool) is in range. Keep only the one card on the antenna.
-- **See exactly what the Proxmark3 did** — in the app, the **…** menu → *View
-  log* (or ⌘⇧L).
+- **"firmware too big for 256KB"** — flash the device: `pm3-flash-all` (see
+  above). On a Proxmark3 Easy, install the generic build first.
+- **Client/firmware version mismatch** — `proxmark3 --version` and the device's
+  `hw version` must match; re-run `pm3-flash-all` after a client update.
+- **"Cannot index window tabs… missing main bundle identifier"** — you ran the
+  bare binary. Run `FilamentTags.app` (what `build-app.sh` produces).
+- **Nothing on the reader** — only one tag at a time; lay it flat and centred on
+  the HF antenna.
+- **Generic app icon after a rebuild** — macOS icon cache; move the app out of
+  and back into its folder, or log out and in.
+- Every proxmark command and its output is in **View log** (⌘⇧L) — the first
+  place to look when a write or read fails.
 
 ---
 
-## What the app does, in more detail
-
-- **Card types.** A Gen1a card is written through its backdoor (`hf mf cload`).
-  A Gen2 / CUID / FUID card is written with `hf mf restore --1k --force`
-  (`--force` because Bambu tags mark their blocks read-only). A plain,
-  non-magic card can't take a new UID, and the app says so.
-- **Staying current.** The app ships a built-in list of every tag so it opens
-  instantly and works offline. On launch it checks whether the community repo
-  has changed; if so, it loads new types and tags as you browse, a little at a
-  time.
-- **Colours** are read from the tag data itself, so each swatch is the real
-  filament colour.
-- **Sharing a tag.** *Share this tag with the community* reads a genuine Bambu
-  tag (the Proxmark3 recovers its keys — no cryptography happens in this app),
-  lets you name the colour, and opens a pull request to the library.
-
 ## Project layout
 
-| Path | Purpose |
+| File | Purpose |
 |------|---------|
-| `Package.swift` | Swift package definition |
-| `build-app.sh` | Builds `FilamentTags.app` (icon included) |
-| `Sources/FilamentTags/` | The app's Swift source |
-| `Icon/` | App icon (source SVG, 1024px PNG, `.icns`) |
+| `install.sh` | One-shot setup: brew, Swift, proxmark3, build, install |
+| `build-app.sh` | Builds the SwiftPM binary and wraps it as `FilamentTags.app` |
+| `Sources/FilamentTags/AppModel.swift` | App state: browse, write→verify, share queue |
+| `Sources/FilamentTags/ContentView.swift` | Sidebars, colour grid, bottom bar, My tags |
+| `Sources/FilamentTags/ContributeView.swift` | The share-queue drawer + colour dropdown |
+| `Sources/FilamentTags/BambuKeys.swift` | Derives a tag's keys from its UID (HKDF-SHA256) |
+| `Sources/FilamentTags/Contribute.swift` | Reads tag metadata, builds the repo file set |
+| `Sources/FilamentTags/GitHub.swift` | Freshness check, per-type lazy loading, sign-in |
+| `Sources/FilamentTags/GitHubPR.swift` | Fork → branch → add files → open pull request |
+| `Sources/FilamentTags/Commands.swift` | `hf mf` command strings and output parsing |
+| `Sources/FilamentTags/Pm3.swift` | Finds the client and ports; runs commands |
+| `Sources/FilamentTags/Library.swift` | Tag model, catalogue, sidebar/grid builders |
+| `Sources/FilamentTags/WrittenLog.swift` | Which UIDs you've written |
+| `Sources/FilamentTags/FilamentImport.swift` | Downloads and caches dumps and keys |
+| `Sources/FilamentTags/Holder.swift` | Opens a holder template in Bambu Studio |
+| `Sources/FilamentTags/Keychain.swift` | Stores the GitHub token in the Keychain |
+| `Sources/FilamentTags/LogView.swift`, `Toast.swift` | Log window and toasts |
+| `Sources/FilamentTags/Resources/index.json` | The built-in tag index |
+| `Icon/` | App icon: source SVG, 1024px PNG, `.iconset`, `.icns` |
+
+---
 
 ## Credits
 
-- Tag data: [queengooborg/Bambu-Lab-RFID-Library](https://github.com/queengooborg/Bambu-Lab-RFID-Library)
-- RFID research: [Bambu-Research-Group/RFID-Tag-Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide)
-- Proxmark3: [RfidResearchGroup/proxmark3](https://github.com/RfidResearchGroup/proxmark3)
+Tag data from the community
+[Bambu-Lab-RFID-Library](https://github.com/queengooborg/Bambu-Lab-RFID-Library),
+and the key-derivation scheme from the
+[Bambu-Research-Group RFID-Tag-Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide).
+Built on the [Iceman/RRG Proxmark3](https://github.com/RfidResearchGroup/proxmark3)
+client.
 
-Not affiliated with or endorsed by Bambu Lab. For personal use with filament you own.
+## License
+
+MIT — see [LICENSE](LICENSE).
