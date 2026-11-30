@@ -3,10 +3,11 @@ import SwiftUI
 
 /// How a write gets onto the card.
 enum WriteMode {
-    case gen1a       // Gen1a backdoor — cload the whole dump incl. UID
-    case blankCard   // fresh CUID/FUID, default keys — restore --force, incl. UID
-    case keyedCard   // card already carries this dump's keys
-    case block0Only  // fallback: write just block 0 (UID) with the default key
+    case restore       // Gen4 FUID / CUID — `hf mf restore --force`, incl. UID
+    case restoreKeyed  // restore, but the card already carries this dump's keys
+    case cload         // Gen1a backdoor load (no seal) — manual override
+    case ufuid         // Gen4 UFUID — `cload`, then the UFUID seal sequence
+    case block0Only    // fallback: write just block 0 (UID) with the default key
 }
 
 /// The card currently on the reader.
@@ -211,15 +212,15 @@ final class AppModel: ObservableObject {
     var autoMethod: WriteMode? { methodFor(scan?.kind) }
     private func methodFor(_ kind: MagicKind?) -> WriteMode? {
         switch kind {
-        case .gen1a: return .gen1a
-        case .gen2, .unknown: return .blankCard
-        case .plain, .none: return nil
+        case .fuid, .cuid: return .restore
+        case .ufuid:       return .ufuid
+        case .gen1, .plain, .unknown, .none: return nil
         }
     }
     var autoMethodLabel: String? {
         switch autoMethod {
-        case .gen1a?: return "Gen1a backdoor load (cload)"
-        case .blankCard?: return "restore --force, default keys"
+        case .restore?: return "restore --force"
+        case .ufuid?:   return "cload + UFUID seal"
         default: return nil
         }
     }
@@ -456,53 +457,81 @@ final class AppModel: ObservableObject {
 
             let mode = forced ?? self.methodFor(kind)
             guard let mode else {
-                self.toast(.error, "Not a writable magic card",
-                           "This card (\(kind.label)) can't take a new UID. Use a Gen1a or CUID/FUID.")
+                let why = kind == .gen1
+                    ? "Gen 1 magic cards aren't compatible — the AMS rejects them. Use a Gen4 FUID or UFUID."
+                    : kind == .plain
+                    ? "This card has no magic capabilities, so its UID can't be changed. Use a Gen4 FUID or UFUID."
+                    : "Couldn't identify a writable magic card. Use a Gen4 FUID or UFUID."
+                self.toast(.error, "Can't clone onto this card (\(kind.label))", why)
                 return
             }
+            // CUID is writable but unreliable — warn on the automatic path.
+            if forced == nil && kind == .cuid {
+                self.toast(.info, "CUID is unreliable",
+                           "The AMS can overwrite block 0 and brick a CUID. A Gen4 FUID or UFUID is recommended.")
+            }
 
-            // 2. Fetch files and build the command.
+            // 2. Fetch files and build the write command(s).
             let files: (dump: String, key: String?)
             do { files = try await Downloader.ensureFiles(for: tag, raw: cat.raw) }
             catch { self.toast(.error, "Couldn't fetch the tag", error.localizedDescription); return }
 
-            let command: String
+            let writeCommands: [String]
             switch mode {
-            case .gen1a:
-                command = MfCommand.loadGen1a(dumpPath: files.dump)
-            case .blankCard, .keyedCard:
+            case .cload, .ufuid:
+                writeCommands = [MfCommand.loadGen1a(dumpPath: files.dump)]
+            case .restore, .restoreKeyed:
                 guard let keyPath = files.key else {
                     self.toast(.error, "No key file", "This tag has no key file in the library, so it can't be restored.")
                     return
                 }
-                command = mode == .blankCard
-                    ? MfCommand.restoreToBlankCard(dumpPath: files.dump, keyPath: keyPath)
-                    : MfCommand.restoreToKeyedCard(dumpPath: files.dump, keyPath: keyPath)
+                writeCommands = [mode == .restoreKeyed
+                    ? MfCommand.restoreToKeyedCard(dumpPath: files.dump, keyPath: keyPath)
+                    : MfCommand.restoreToBlankCard(dumpPath: files.dump, keyPath: keyPath)]
             case .block0Only:
                 guard let hex = self.block0Hex(dumpPath: files.dump) else {
                     self.toast(.error, "Couldn't read block 0 from the dump"); return
                 }
-                command = MfCommand.writeBlock0(data: hex)
+                writeCommands = [MfCommand.writeBlock0(data: hex)]
             }
 
             // 3. Write.
             self.status = "Writing \(tag.name) (\(tag.uid))…"
-            let w = await self.clientRun(label: "Write \(tag.name)", client: client, port: port, [command], timeout: 180)
+            let w = await self.clientRun(label: "Write \(tag.name)", client: client, port: port, writeCommands, timeout: 180)
             guard w.succeeded else { self.toast(.error, "Write failed", "\(tag.name) was not written.", log: true); return }
 
-            // 4. Verify, then mark the UID used.
+            // 4. Verify the UID took.
             let v = await self.clientRun(label: "Verify", client: client, port: port, [MfCommand.info], timeout: 30)
             let uid = MfCommand.parseUID(v.output)
             if let uid { self.scan = ScanResult(uid: uid, kind: MfCommand.magicKind(v.output), raw: v.output) }
-            if let uid, uid.caseInsensitiveCompare(tag.uid) == .orderedSame {
-                self.written.mark(tag)
-                self.writtenUIDs = self.written.uids
-                self.chosenTagID = nil
-                self.toast(.ok, "Written and verified", "\(tag.name): the card now reads \(tag.uid).")
-            } else {
+            guard let uid, uid.caseInsensitiveCompare(tag.uid) == .orderedSame else {
                 self.toast(.error, "Write finished but didn't verify",
                            "The card reads \(uid ?? "nothing") instead of \(tag.uid). Not marked as used.", log: true)
+                return
             }
+
+            // 5. UFUID must be sealed, or the AMS ignores it.
+            if mode == .ufuid {
+                self.status = "Sealing UFUID…"
+                let s = await self.clientRun(label: "Seal UFUID", client: client, port: port,
+                                             MfCommand.ufuidSeal, timeout: 60)
+                if !s.succeeded {
+                    self.written.mark(tag)
+                    self.writtenUIDs = self.written.uids
+                    self.chosenTagID = nil
+                    self.toast(.error, "Written but not sealed",
+                               "\(tag.name) was written, but sealing failed — the AMS may ignore it until it's sealed. See the log.", log: true)
+                    return
+                }
+            }
+
+            // 6. Mark the UID used.
+            self.written.mark(tag)
+            self.writtenUIDs = self.written.uids
+            self.chosenTagID = nil
+            self.toast(.ok, "Written and verified",
+                       mode == .ufuid ? "\(tag.name): written and sealed; the card reads \(tag.uid)."
+                                      : "\(tag.name): the card now reads \(tag.uid).")
         }
     }
 

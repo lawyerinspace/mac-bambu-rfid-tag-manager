@@ -409,7 +409,14 @@ struct ContentView: View {
     }
 
     private func kindBadge(_ kind: MagicKind) -> some View {
-        let tint: Color = { switch kind { case .gen1a, .gen2: return .green; case .plain: return .red; case .unknown: return .orange } }()
+        let tint: Color = {
+            switch kind {
+            case .fuid, .ufuid: return .green
+            case .cuid, .unknown: return .orange
+            case .gen1: return .red
+            case .plain: return .secondary
+            }
+        }()
         return Text(kind.label).font(.system(size: 10, weight: .medium))
             .padding(.horizontal, 7).padding(.vertical, 2)
             .background(Capsule().fill(tint.opacity(0.15))).foregroundStyle(tint)
@@ -447,9 +454,10 @@ struct ContentView: View {
             Button("View log…") { model.showLog = true }
             Divider()
             Section("Manual write methods") {
-                Button("Gen1a load (cload)") { model.write(.gen1a) }
-                Button("Restore, default keys") { model.write(.blankCard) }
-                Button("Restore, keyed card") { model.write(.keyedCard) }
+                Button("Restore — Gen4 FUID / CUID") { model.write(.restore) }
+                Button("Write + seal — Gen4 UFUID") { model.write(.ufuid) }
+                Button("Gen1a cload (no seal)") { model.write(.cload) }
+                Button("Restore with card's own keys") { model.write(.restoreKeyed) }
                 Button("Fix block 0 only") { model.write(.block0Only) }
             }
         } label: { Image(systemName: "ellipsis.circle") }

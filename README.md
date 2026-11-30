@@ -1,7 +1,7 @@
 # Bambu RFID Tag Manager (macOS)
 
 A small, friendly macOS app for cloning **Bambu Lab filament RFID tags** onto
-magic MIFARE Classic 1K cards (Gen1a, or Gen2 CUID/FUID) with a **Proxmark3**,
+magic MIFARE Classic 1K cards (Gen 4 FUID or UFUID) with a **Proxmark3**,
 and for **sharing** new genuine tags back to the community
 [Bambu-Lab-RFID-Library](https://github.com/queengooborg/Bambu-Lab-RFID-Library).
 
@@ -85,8 +85,9 @@ open /Applications/FilamentTags.app
 Always run the **`.app`**, not the bare binary — a bare SwiftPM executable has no
 bundle identifier, so macOS warns and the window may not come forward.
 
-**Requirements:** macOS 13+, a Proxmark3 with the Iceman/RRG client, and Gen1a
-or Gen2 (CUID/FUID) MIFARE Classic 1K magic cards at 13.56 MHz.
+**Requirements:** macOS 13+, a Proxmark3 with the Iceman/RRG client, and **Gen 4
+FUID or UFUID** MIFARE Classic 1K magic cards at 13.56 MHz (see
+[Which magic cards work](#which-magic-cards-work)).
 
 ---
 
@@ -103,12 +104,28 @@ or Gen2 (CUID/FUID) MIFARE Classic 1K magic cards at 13.56 MHz.
    the UID to choose another).
 3. **Place a magic card** on the reader. The app watches the reader on a timer
    and shows what's on it, so you can **Write** without scanning first.
-4. **Write.** The method follows the card: Gen1a → `hf mf cload`, Gen2/CUID/FUID
-   → `hf mf restore --force`. The app re-reads to **verify** the UID, then marks
-   it used. Your cloned tags live in the **My tags** drawer.
+4. **Write.** The method follows the card type (detected automatically). The app
+   re-reads to **verify** the UID — and seals a UFUID — then marks it used. Your
+   cloned tags live in the **My tags** drawer.
 
 Keep real spools (they carry a tag at each end) away from the reader — only one
 tag at a time.
+
+#### Which magic cards work
+
+Based on the community [WriteTags guide](https://github.com/queengooborg/Bambu-Lab-RFID-Tag-Guide/blob/main/docs/WriteTags.md):
+
+| Card | Status | What the app does |
+|------|--------|-------------------|
+| **Gen 4 FUID** (write-once UID) | ✅ Works (recommended) | `hf mf restore --force`. Block 0 can be written **once**, then the UID locks. |
+| **Gen 4 UFUID** (sealable UID) | ✅ Works (recommended) | `hf mf cload`, then automatically runs the **seal** sequence so the AMS accepts it. |
+| **Gen 2 CUID** | ⚠️ Unreliable | Still written with `restore`, but the app warns: the AMS can overwrite block 0 ("winky face") and brick the tag. |
+| **Gen 1** | ❌ Not compatible | Blocked — the AMS rejects Gen 1 (0x40 unlock check). |
+| **Gen 3** | ❔ Untested | Not auto-written. |
+
+The bottom bar badges each detected card (green = works, orange = unreliable, red
+= not compatible). The `…` menu lets you force a specific method if detection is
+wrong.
 
 ### Share genuine tags (contribute to the library)
 

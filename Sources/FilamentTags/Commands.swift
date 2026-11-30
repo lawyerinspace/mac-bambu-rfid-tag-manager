@@ -2,32 +2,38 @@ import Foundation
 
 /// Builds the `hf mf` command strings and parses the client's replies.
 ///
-/// WRITING BLOCK 0 (the UID) WITHOUT THE GEN1A BACKDOOR
-/// ----------------------------------------------------
-/// A CUID or FUID card is a "Gen2" magic card: block 0 is writable with an
-/// ordinary authenticated write, no backdoor. So `hf mf restore` writes the
-/// whole dump, block 0 included. (`hf mf cload`, the Gen1a path, is NOT used
-/// anywhere here.) On a blank magic card every sector still has the factory
-/// default key FFFFFFFFFFFF, so we authenticate with default keys and let the
-/// restore write the dump's own keys into the trailers.
-///
-/// FUID note: block 0 on an FUID can be written only ONCE. CUID block 0 can be
-/// rewritten any number of times.
-/// What kind of magic card is on the reader, which decides how to write it.
+/// WHICH MAGIC CARDS WORK (per the Bambu RFID Tag Guide, WriteTags.md)
+/// ------------------------------------------------------------------
+/// - Gen 4 FUID (write-once UID): WORKS. Written with `hf mf restore --force`.
+///   Block 0 can be written only ONCE, then the UID locks.
+/// - Gen 4 UFUID (sealable UID): WORKS. Written with `hf mf cload`, then the tag
+///   must be SEALED (see `ufuidSeal`) or the AMS ignores it.
+/// - Gen 2 CUID: UNRELIABLE. The AMS overwrites block 0 ("winky face") and can
+///   brick the tag. Still writable with `restore`, but not recommended.
+/// - Gen 1: NOT COMPATIBLE (the AMS rejects it with the 0x40 unlock check).
+/// - Gen 3: untested.
+/// A genuine tag reports no magic capabilities and can't be rewritten.
 enum MagicKind: Equatable {
-    case gen1a     // backdoor card — write the whole dump with `cload`
-    case gen2      // CUID / FUID / UID-changeable — block 0 writable via `restore`
-    case plain     // not a magic card — block 0 can't be written at all
+    case fuid      // Gen 4 FUID (write-once UID) — works, `restore`
+    case ufuid     // Gen 4 UFUID (sealable) — works, `cload` then seal
+    case cuid      // Gen 2 CUID, no Gen 4 — unreliable (AMS may brick it)
+    case gen1      // Gen 1, no Gen 4 — not compatible with the AMS
+    case plain     // no magic capabilities — a genuine tag, or a locked card
     case unknown   // couldn't tell from the scan
 
     var label: String {
         switch self {
-        case .gen1a:   return "Gen1a (backdoor)"
-        case .gen2:    return "Gen2 / CUID (block 0 writable)"
-        case .plain:   return "not a magic card"
+        case .fuid:    return "Gen4 FUID"
+        case .ufuid:   return "Gen4 UFUID"
+        case .cuid:    return "Gen2 CUID (unreliable)"
+        case .gen1:    return "Gen1 (not compatible)"
+        case .plain:   return "no magic"
         case .unknown: return "unknown"
         }
     }
+
+    /// Whether a filament tag can be cloned onto this card.
+    var isWritable: Bool { self == .fuid || self == .ufuid || self == .cuid }
 }
 
 enum MfCommand {
@@ -82,6 +88,17 @@ enum MfCommand {
         "hf mf dump -k \(quote(keyPath))"
     }
 
+    /// The UFUID "seal" sequence (from WriteTags.md). After `cload`, these raw
+    /// commands lock a UFUID so it stops answering Gen1 magic commands — until
+    /// sealed, the AMS identifies it as a magic card and ignores it. Run as one
+    /// batch so the RF field (`-k`) stays up across the four commands.
+    static let ufuidSeal: [String] = [
+        "hf 14a raw -a -k -b 7 40",
+        "hf 14a raw -k 43",
+        "hf 14a raw -k -c e100",
+        "hf 14a raw -c 85000000000000000000000000000008",
+    ]
+
     private static func quote(_ path: String) -> String {
         // The client's parser splits on spaces; our paths live under a
         // space-free directory, but quote defensively anyway.
@@ -111,22 +128,36 @@ enum MfCommand {
     }
 
     /// Classifies the card from `hf mf info` output so the app can pick the
-    /// right write method.
+    /// right write method. Magic cards can advertise several capabilities at
+    /// once, so what matters is the combination:
+    ///   - a Gen 4 (GDM / USCUID) marker distinguishes a usable FUID/UFUID from a
+    ///     plain Gen 1 / Gen 2 card;
+    ///   - "write once" / "FUID" ⇒ FUID; Gen 4 + Gen 1a ⇒ UFUID.
     static func magicKind(_ output: String) -> MagicKind {
-        let text = output.lowercased()
-        // Prefer the dedicated "Magic capabilities..." line when present.
-        let capLine = output.split(separator: "\n")
-            .map { $0.lowercased() }
-            .first { $0.contains("magic capab") }
-        let scope = capLine ?? text
+        let full = output.lowercased()
+        // Lines that actually talk about magic capabilities; fall back to all.
+        let magicLines = output.split(separator: "\n").map { $0.lowercased() }
+            .filter { $0.contains("magic") || $0.contains("gen ") || $0.contains("fuid")
+                      || $0.contains("cuid") || $0.contains("gdm") || $0.contains("uscuid") }
+        let scope = magicLines.isEmpty ? full : magicLines.joined(separator: " ")
 
-        if scope.contains("gen 1") || scope.contains("gen1") { return .gen1a }
-        if scope.contains("gen 2") || scope.contains("gen2")
-            || scope.contains("cuid") || scope.contains("fuid")
-            || scope.contains("uscuid") || scope.contains("gdm")
-            || scope.contains("gen 3") || scope.contains("gen 4") { return .gen2 }
-        if capLine != nil { return .plain }                 // line present, no magic keyword
-        if text.contains("magic tag information") { return .plain }
-        return .unknown
+        func has(_ s: String) -> Bool { scope.contains(s) }
+        func regex(_ p: String) -> Bool { scope.range(of: p, options: .regularExpression) != nil }
+
+        let gen4 = has("gen 4") || has("gen4") || has("gdm") || has("uscuid")
+        let ufuidWord = has("ufuid")
+        let writeOnce = has("write once") || has("write-once") || regex("(?<![a-z])fuid")  // FUID, not UFUID
+        let gen1 = has("gen 1") || has("gen1")
+        let cuid = regex("(?<!us)cuid")                                                    // CUID, not USCUID
+        let gen2 = has("gen 2") || has("gen2") || cuid
+
+        if ufuidWord { return .ufuid }
+        if writeOnce { return .fuid }
+        if gen4 && gen1 { return .ufuid }      // Gen 1a + Gen 4 GDM/USCUID = UFUID
+        if gen4 && gen2 { return .fuid }       // Gen 2/CUID + Gen 4 = FUID
+        if gen4 { return .fuid }               // Gen 4 alone — treat as FUID (restore)
+        if gen2 { return .cuid }               // CUID without Gen 4 — unreliable
+        if gen1 { return .gen1 }               // Gen 1 without Gen 4 — not compatible
+        return .plain                          // no magic capabilities
     }
 }
