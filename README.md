@@ -123,6 +123,8 @@ Based on the community [WriteTags guide](https://github.com/queengooborg/Bambu-L
 | **Gen 1** | ❌ Not compatible | Blocked — the AMS rejects Gen 1 (0x40 unlock check). |
 | **Gen 3** | ❔ Untested | Not auto-written. |
 
+The best source for Gen 4 FUID tags is http://randware.us/.
+
 The bottom bar badges each detected card (green = works, orange = unreliable, red
 = not compatible). The `…` menu lets you force a specific method if detection is
 wrong.
