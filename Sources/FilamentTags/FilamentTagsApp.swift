@@ -34,6 +34,7 @@ struct FilamentTagsApp: App {
 
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
+    @State private var tokenEntry = ""
 
     var body: some View {
         Form {
@@ -71,8 +72,21 @@ struct SettingsView: View {
             }
 
             Section("GitHub") {
-                SecureField("Personal access token", text: $model.githubToken).textFieldStyle(.roundedBorder)
-                Text("Stored in your login keychain. A token with no scopes is enough for browsing (lifts the 60/hour limit). To share tags via a pull request, use a token that can fork public repos (classic token with ‘public_repo’, or a fine-grained token with Contents + Pull requests).")
+                if let login = model.githubLogin {
+                    Label("Signed in as @\(login)", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
+                } else if model.hasSavedToken {
+                    Text("A token is saved — sign-in is checked when you submit.")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                SecureField("Personal access token", text: $tokenEntry).textFieldStyle(.roundedBorder)
+                HStack {
+                    Button("Save token") { model.setGitHubToken(tokenEntry); tokenEntry = "" }
+                        .disabled(tokenEntry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if model.hasSavedToken { Button("Remove") { model.clearGitHubToken() } }
+                    Spacer()
+                    Button("Create a token…") { model.openTokenPage() }
+                }
+                Text("Stored in your login keychain and only read when you submit, so there's no Keychain prompt at launch. To open pull requests, use a token that can fork public repos (classic ‘public_repo’, or fine-grained with Contents + Pull requests). You can also just submit and you'll be asked for a token then.")
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }

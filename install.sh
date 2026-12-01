@@ -42,11 +42,21 @@ fi
 bold "Building Filament Tags…"
 ./build-app.sh
 
-# 5. Move into /Applications and launch --------------------------------------
+# 5. Move the app into /Applications and launch it ---------------------------
 bold "Installing to /Applications…"
+REPO_DIR="$(pwd -P)"
 rm -rf "/Applications/FilamentTags.app"
-cp -R "FilamentTags.app" "/Applications/FilamentTags.app"
+mv "FilamentTags.app" "/Applications/FilamentTags.app"
 open "/Applications/FilamentTags.app"
+
+# 6. The built app is self-contained, so move the downloaded source to the Trash
+cd "$HOME"
+TRASHED="$HOME/.Trash/$(basename "$REPO_DIR")-$(date +%Y%m%d-%H%M%S)"
+if mv "$REPO_DIR" "$TRASHED" 2>/dev/null; then
+  echo "Moved the downloaded source to the Trash."
+else
+  echo "Note: couldn't move the source to the Trash — you can delete $REPO_DIR yourself."
+fi
 
 bold "Done — Filament Tags is in your Applications folder."
 cat <<'NOTE'

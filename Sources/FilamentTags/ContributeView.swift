@@ -36,6 +36,9 @@ struct ShareQueueDrawer: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .overlay(alignment: .leading) { Divider() }
         .shadow(color: .black.opacity(0.16), radius: 14, x: -3, y: 0)
+        .sheet(isPresented: $model.showGitHubConnect) {
+            GitHubConnectView().environmentObject(model)
+        }
     }
 
     // MARK: Header
@@ -67,12 +70,12 @@ struct ShareQueueDrawer: View {
             } else if let login = model.githubLogin {
                 Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
                 Text("Signed in as @\(login)").font(.system(size: 12)).foregroundStyle(.secondary)
-            } else if model.githubToken.isEmpty {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                Text("Add a GitHub token in Settings").font(.system(size: 12)).foregroundStyle(.secondary)
+            } else if model.hasSavedToken {
+                Image(systemName: "checkmark.seal").foregroundStyle(.secondary)
+                Text("GitHub token saved").font(.system(size: 12)).foregroundStyle(.secondary)
             } else {
-                Image(systemName: "xmark.seal.fill").foregroundStyle(.red)
-                Text("GitHub token isn't valid").font(.system(size: 12)).foregroundStyle(.secondary)
+                Image(systemName: "lock").foregroundStyle(.secondary)
+                Text("You'll connect GitHub when you submit").font(.system(size: 12)).foregroundStyle(.secondary)
             }
             Spacer()
         }
@@ -147,7 +150,7 @@ struct ShareQueueDrawer: View {
 
     private var footer: some View {
         let unnamed = model.shareQueue.contains { $0.colour.trimmingCharacters(in: .whitespaces).isEmpty }
-        let canSubmit = !model.shareQueue.isEmpty && model.githubLogin != nil && !model.submitting && !unnamed
+        let canSubmit = !model.shareQueue.isEmpty && !model.submitting && !unnamed
         return VStack(spacing: 8) {
             Button {
                 model.submitQueue()
@@ -174,14 +177,51 @@ struct ShareQueueDrawer: View {
 
     private func submitHint(unnamed: Bool) -> String {
         if model.shareQueue.isEmpty { return "Add tags above to share them." }
-        if model.githubLogin == nil { return "Sign in with a GitHub token in Settings to submit." }
         if unnamed { return "Name every colour before submitting." }
+        if model.githubLogin == nil && !model.hasSavedToken {
+            return "You'll connect GitHub when you submit."
+        }
         return "Opens one pull request with all \(model.shareQueue.count) tag\(model.shareQueue.count == 1 ? "" : "s")."
     }
 
     private func swatch(_ hex: String?) -> Color {
         guard let hex, hex.count == 6, let v = UInt32(hex, radix: 16) else { return Color.gray.opacity(0.25) }
         return Color(red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255, blue: Double(v & 0xFF) / 255)
+    }
+}
+
+/// Shown when the user submits without a saved GitHub token: enter one (with a
+/// shortcut to create it on GitHub), save it, and the submit continues.
+struct GitHubConnectView: View {
+    @EnvironmentObject var model: AppModel
+    @State private var entry = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Connect GitHub").font(.system(size: 16, weight: .semibold))
+            Text("To open a pull request, paste a GitHub personal access token. It's stored securely in your Keychain and only used to submit tags.")
+                .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+
+            SecureField("Personal access token", text: $entry).textFieldStyle(.roundedBorder)
+
+            Button { model.openTokenPage() } label: {
+                Label("Create a token on GitHub…", systemImage: "arrow.up.right.square")
+            }
+            .buttonStyle(.link)
+
+            Text("Use a classic token with the ‘public_repo’ scope, or a fine-grained token with Contents + Pull requests.")
+                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+
+            HStack {
+                Spacer()
+                Button("Cancel") { model.showGitHubConnect = false }
+                Button("Save and submit") { model.saveTokenAndSubmit(entry) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(entry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
     }
 }
 

@@ -1,10 +1,15 @@
 import Foundation
 
-/// A record that a tag UID has been written to a card.
+/// A record that a tag UID has been written to a card, or a genuine tag you own
+/// (e.g. one you've shared to the library).
 struct WrittenEntry: Codable, Hashable {
     var uid: String
     var filament: String   // name at the time, for display
     var date: String       // ISO-8601 when written
+    var rgb: String?       // swatch colour, so My tags shows it even off-library
+    var shared: Bool = false   // true = a genuine tag you own/submitted, not a clone
+    var category: String?  // material, so the sidebar can group it even off-library
+    var type: String?      // full type label, same
 }
 
 /// Persists which library UIDs you've written, so the app can pick the newest
@@ -37,7 +42,20 @@ final class WrittenLog {
 
     func mark(_ f: Filament) {
         map[f.uid] = WrittenEntry(uid: f.uid, filament: f.name,
-                                  date: ISO8601DateFormatter().string(from: Date()))
+                                  date: ISO8601DateFormatter().string(from: Date()),
+                                  rgb: f.rgb, shared: false,
+                                  category: f.materialLabel, type: f.typeLabel)
+        save()
+    }
+
+    /// Record a genuine tag you own (e.g. one you've just submitted), so it shows
+    /// under Shared and the library won't treat it as still needing a clone. Doesn't
+    /// overwrite an existing clone record for the same UID.
+    func markShared(uid: String, filament: String, rgb: String?, category: String?, type: String?) {
+        guard map[uid] == nil else { return }
+        map[uid] = WrittenEntry(uid: uid, filament: filament,
+                                date: ISO8601DateFormatter().string(from: Date()),
+                                rgb: rgb, shared: true, category: category, type: type)
         save()
     }
 

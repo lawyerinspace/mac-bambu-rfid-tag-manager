@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AppKit
 
 /// How a write gets onto the card.
 enum WriteMode {
@@ -9,6 +10,9 @@ enum WriteMode {
     case ufuid         // Gen4 UFUID — `cload`, then the UFUID seal sequence
     case block0Only    // fallback: write just block 0 (UID) with the default key
 }
+
+/// Which of the two owned-tag groups the sidebar is browsing.
+enum OwnedScope: String, Hashable { case shared, cloned }
 
 /// The card currently on the reader.
 struct ScanResult {
@@ -56,9 +60,15 @@ final class AppModel: ObservableObject {
     @Published var clientPath: String = UserDefaults.standard.string(forKey: "clientPath") ?? "" {
         didSet { UserDefaults.standard.set(clientPath, forKey: "clientPath"); refreshClient(); startPolling() }
     }
-    @Published var githubToken: String = Keychain.load() {
-        didSet { Keychain.save(githubToken); Task { await checkGitHubLogin() } }
+    // Token is held in memory for the session and only read from / written to the
+    // Keychain when actually needed (saving one, or submitting) — never at launch,
+    // so an unsigned local build doesn't prompt for Keychain access every time.
+    @Published var githubToken: String = "" {
+        didSet { Task { await checkGitHubLogin() } }
     }
+    @Published var hasSavedToken: Bool = UserDefaults.standard.bool(forKey: "hasGitHubToken")
+    @Published var showGitHubConnect = false
+    private var tokenLoaded = false
     @Published var templatePath: String = UserDefaults.standard.string(forKey: "templatePath") ?? "" {
         didSet { UserDefaults.standard.set(templatePath, forKey: "templatePath") }
     }
@@ -87,6 +97,14 @@ final class AppModel: ObservableObject {
     @Published var selectedColorID: ColorGroup.ID? = nil { didSet { if selectedColorID != oldValue { colorSelected() } } }
     @Published var chosenTagID: Filament.ID? = nil
 
+    // Owned-tag browse: Shared / Cloned drill down material → type → tags, in
+    // parallel with the catalogue browse above. While a scope is active,
+    // selectedMaterial is nil so the catalogue rails show nothing selected.
+    @Published var ownedScope: OwnedScope? = nil
+    @Published var ownedMaterial: String? = nil
+    @Published var ownedType: String? = nil
+    private var enteringOwned = false
+
     @Published private(set) var freshness: Freshness = .checking
     @Published private(set) var liveTypes: [String: Set<String>] = [:]
     @Published private(set) var loadingPath: String? = nil
@@ -107,7 +125,6 @@ final class AppModel: ObservableObject {
     let logStore = LogStore()
     @Published var toasts: [Toast] = []
     @Published var showLog = false
-    @Published var showDrawer = false
 
     private let written = WrittenLog()
     @Published private(set) var writtenUIDs: Set<String> = []
@@ -181,6 +198,25 @@ final class AppModel: ObservableObject {
         return clonedOnly ? groups.filter { $0.clonedCount(writtenUIDs) > 0 } : groups
     }
 
+    /// True while there's search text — the content area shows global results.
+    var isSearching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    /// Colour groups matching the search across every material and type.
+    var searchResults: [ColorGroup] {
+        guard isSearching else { return [] }
+        return Catalogue.searchGroups(entries, onlyFull: onlyFullSpools, query: query)
+    }
+
+    /// Jump to a search result: navigate the sidebar to its material + type and
+    /// select the colour, then clear the search so the normal grid takes over.
+    func openSearchResult(_ g: ColorGroup) {
+        let targetID = "\(g.material)|\(g.type)|\(g.color)|\(g.note)"
+        query = ""
+        selectedMaterial = g.material            // resets type + colour via didSet
+        selectedTypeID = "\(g.material)/\(g.type)"
+        selectedColorID = targetID
+    }
+
     var selectedGroup: ColorGroup? { colorGroups.first { $0.id == selectedColorID } }
 
     var target: Filament? {
@@ -207,7 +243,109 @@ final class AppModel: ObservableObject {
     }
 
     var myTags: [WrittenEntry] { written.all }
-    func rgbForUID(_ uid: String) -> String? { entries.first { $0.uid == uid }?.rgb }
+    func rgbForUID(_ uid: String) -> String? { entries.first { $0.uid == uid }?.rgb ?? written.entry(uid)?.rgb }
+
+    /// The owned tags in one scope (shared vs cloned), newest first.
+    private func scopeTags(_ scope: OwnedScope) -> [WrittenEntry] {
+        written.all.filter { $0.shared == (scope == .shared) }
+    }
+
+    /// An owned tag's material + full type — from the library where the UID is
+    /// known, else from the fields recorded when it was written, else recovered
+    /// from the stored name ("<type> · <colour>", e.g. "PETG HF · White") for
+    /// older records, else "Other".
+    func ownedMaterialType(_ e: WrittenEntry) -> (material: String, type: String) {
+        if let f = entries.first(where: { $0.uid.caseInsensitiveCompare(e.uid) == .orderedSame }) {
+            return (f.materialLabel, f.typeLabel)
+        }
+        // Type: the stored field, else the part before " · " in the recorded name.
+        let type: String = {
+            if let t = e.type, !t.isEmpty { return t }
+            return e.filament.components(separatedBy: " · ").first?
+                .trimmingCharacters(in: .whitespaces) ?? ""
+        }()
+        guard !type.isEmpty else { return ("Other", "Other") }
+        // Material: the stored field, else the first word of the type (PETG, PLA…).
+        let material: String = {
+            if let c = e.category, !c.isEmpty { return c }
+            return type.split(separator: " ").first.map(String.init) ?? type
+        }()
+        return (material, type)
+    }
+
+    /// Materials that have at least one tag in this scope — the sidebar rows under
+    /// Shared / Cloned.
+    func ownedMaterials(_ scope: OwnedScope) -> [String] {
+        var set = Set<String>()
+        for e in scopeTags(scope) { set.insert(ownedMaterialType(e).material) }
+        return set.sorted(by: Catalogue.caseless)
+    }
+
+    /// Full type labels under a material that have tags in this scope — the second
+    /// column once a material is picked.
+    func ownedTypes(_ scope: OwnedScope, material: String) -> [String] {
+        var set = Set<String>()
+        for e in scopeTags(scope) where ownedMaterialType(e).material == material {
+            set.insert(ownedMaterialType(e).type)
+        }
+        return set.sorted(by: Catalogue.caseless)
+    }
+
+    /// The actual tags for a scope + material + type — the grid.
+    func ownedTags(_ scope: OwnedScope, material: String, type: String) -> [WrittenEntry] {
+        scopeTags(scope).filter {
+            let mt = ownedMaterialType($0); return mt.material == material && mt.type == type
+        }
+    }
+
+    func ownedTagCount(_ scope: OwnedScope, material: String) -> Int {
+        scopeTags(scope).reduce(0) { ownedMaterialType($1).material == material ? $0 + 1 : $0 }
+    }
+
+    /// Colour label for an owned tag tile, from the library where possible.
+    func ownedColour(_ e: WrittenEntry) -> String {
+        entries.first(where: { $0.uid.caseInsensitiveCompare(e.uid) == .orderedSame })?.colorLabel ?? e.filament
+    }
+
+    /// Enter owned-browse at a material: clear the catalogue selection (so its rails
+    /// show nothing) and show this scope's types in the second column.
+    func selectOwnedMaterial(_ scope: OwnedScope, _ material: String) {
+        query = ""
+        enteringOwned = true
+        selectedMaterial = nil          // didSet is guarded by enteringOwned
+        enteringOwned = false
+        ownedScope = scope
+        ownedMaterial = material
+        ownedType = nil
+    }
+
+    func selectOwnedType(_ material: String, _ type: String) {
+        ownedMaterial = material
+        ownedType = type
+    }
+
+    /// Select a catalogue material (and leave owned-browse). Handles the re-click
+    /// case where selectedMaterial is already this one but we're in owned-browse.
+    func selectMaterial(_ m: String) {
+        if selectedMaterial == m {
+            ownedScope = nil; ownedMaterial = nil; ownedType = nil
+        } else {
+            selectedMaterial = m    // materialSelected() resets type/colour + owned
+        }
+    }
+
+    /// Open an owned tag in the catalogue grid by navigating to its colour, if it's
+    /// in the loaded library (this also leaves owned-browse).
+    func openOwnedTag(_ e: WrittenEntry) {
+        guard let f = entries.first(where: { $0.uid.caseInsensitiveCompare(e.uid) == .orderedSame }) else {
+            toast(.info, "Not in the loaded library", "\(e.filament) isn't in the catalogue yet, so there's no tile to open.")
+            return
+        }
+        query = ""
+        selectedMaterial = f.materialLabel
+        selectedTypeID = "\(f.materialLabel)/\(f.typeLabel)"
+        selectedColorID = "\(f.materialLabel)|\(f.typeLabel)|\(f.color)|\(f.note)"
+    }
 
     var autoMethod: WriteMode? { methodFor(scan?.kind) }
     private func methodFor(_ kind: MagicKind?) -> WriteMode? {
@@ -249,7 +387,8 @@ final class AppModel: ObservableObject {
         loadQueue()
         startPolling()
         Task { await checkFreshness() }
-        Task { await checkGitHubLogin() }
+        // GitHub sign-in is checked lazily (when the token is first needed), not
+        // at launch — so there's no Keychain prompt on startup.
     }
 
     func refreshClient() { clientURL = Pm3.locateClient(custom: clientPath) }
@@ -274,7 +413,11 @@ final class AppModel: ObservableObject {
     }
 
     private func pollOnce() async {
-        guard pollingEnabled, !busy, !clientInFlight, let client = clientURL, !port.isEmpty else { return }
+        // Polling pauses during a capture (busy) and while a client run is in
+        // flight, but otherwise keeps running so the bottom-bar UID is a live
+        // reading, not a frozen last value.
+        guard pollingEnabled, !busy, !clientInFlight,
+              let client = clientURL, !port.isEmpty else { return }
         let r = await clientRun(label: "Checking reader", client: client, port: port,
                                 [MfCommand.info], timeout: 20, logIt: false)
         if let uid = MfCommand.parseUID(r.output) {
@@ -289,6 +432,9 @@ final class AppModel: ObservableObject {
     private func materialSelected() {
         selectedTypeID = nil
         selectedColorID = nil
+        // Picking a catalogue material leaves owned-browse (unless we're the one
+        // clearing the selection to enter it).
+        if !enteringOwned { ownedScope = nil; ownedMaterial = nil; ownedType = nil }
         if let m = selectedMaterial { Task { await refreshMaterial(m) } }
     }
 
@@ -558,9 +704,42 @@ final class AppModel: ObservableObject {
         githubChecking = false
     }
 
+    /// Read the saved token from the Keychain the first time it's actually needed
+    /// (submitting), not at launch. A missing item reads back empty with no prompt.
+    func ensureGitHubToken() {
+        guard !tokenLoaded else { return }
+        tokenLoaded = true
+        let t = Keychain.load()
+        if !t.isEmpty { githubToken = t }   // didSet verifies sign-in
+    }
+
+    /// Save a token the user just entered (the deliberate add/change moment).
+    func setGitHubToken(_ raw: String) {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        Keychain.save(t)
+        tokenLoaded = true
+        hasSavedToken = !t.isEmpty
+        UserDefaults.standard.set(hasSavedToken, forKey: "hasGitHubToken")
+        githubToken = t   // didSet verifies sign-in
+    }
+
+    func clearGitHubToken() {
+        Keychain.clear()
+        hasSavedToken = false
+        UserDefaults.standard.set(false, forKey: "hasGitHubToken")
+        githubToken = ""
+        githubLogin = nil
+    }
+
+    /// Open GitHub's "new token" page, pre-filled for this app's needs.
+    func openTokenPage() {
+        if let url = URL(string: "https://github.com/settings/tokens/new?scopes=public_repo&description=Filament%20Tags") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     /// Open the share queue and capture whatever tag is on the reader now.
     func beginShare() {
-        showDrawer = false
         showShareDrawer = true
         captureTag()
     }
@@ -579,6 +758,29 @@ final class AppModel: ObservableObject {
         return set.sorted { Catalogue.caseless($0, $1) }
     }
 
+    /// The library colour name whose swatch matches this tag's RGB, for this exact
+    /// material + type. Returns a name only when it's unambiguous (one colour has
+    /// that RGB); a genuinely new or ambiguous colour returns nil so the user picks.
+    func colourName(category: String, type: String, rgb: String?) -> String? {
+        guard let rgb, !rgb.isEmpty else { return nil }
+        let want = rgb.lowercased(), cat = category.lowercased(), typ = type.lowercased()
+        func names(_ matchType: Bool) -> Set<String> {
+            var s = Set<String>()
+            for e in entries where !e.color.isEmpty
+                && e.rgb?.lowercased() == want
+                && e.materialLabel.lowercased() == cat
+                && (!matchType || e.typeLabel.lowercased() == typ) {
+                s.insert(e.color)
+            }
+            return s
+        }
+        let inType = names(true)
+        if inType.count == 1 { return inType.first }
+        if inType.count > 1 { return nil }          // same RGB, several names — ambiguous
+        let inMaterial = names(false)
+        return inMaterial.count == 1 ? inMaterial.first : nil
+    }
+
     func removeFromQueue(_ id: QueuedTag.ID) { shareQueue.removeAll { $0.id == id } }
 
     /// Capture one genuine Bambu tag using the fast path — derive its keys from
@@ -591,11 +793,25 @@ final class AppModel: ObservableObject {
             defer { self.capturing = false; self.captureStatus = "" }
 
             self.captureStatus = "Detecting tag…"
-            let info = await self.clientRun(label: "Detect card", client: client, port: port, [MfCommand.info], timeout: 30)
-            guard let uid = MfCommand.parseUID(info.output) else {
-                self.toast(.error, "No tag on the reader", "Place a genuine Bambu tag flat on the antenna.", log: true); return
+            // Retry the detect: a weakly-coupled tag often isn't seen on the first
+            // quick read but shows up a moment later.
+            var uid: String? = nil
+            var detectOut = ""
+            for attempt in 1...3 {
+                let info = await self.clientRun(label: "Detect card (try \(attempt))", client: client, port: port, [MfCommand.info], timeout: 30)
+                detectOut = info.output
+                if let u = MfCommand.parseUID(info.output) { uid = u; break }
+                if attempt < 3 { try? await Task.sleep(nanoseconds: 300_000_000) }
             }
-            if MfCommand.magicKind(info.output) != .plain {
+            guard let uid else {
+                let multi = detectOut.lowercased().contains("multiple tags") || detectOut.lowercased().contains("collision")
+                self.toast(.error,
+                           multi ? "More than one tag in range" : "No tag on the reader",
+                           multi ? "The reader sees more than one tag — move any others away (including queued tags near the reader), leaving just this one flat on the antenna."
+                                 : "Place a genuine Bambu tag flat and centred on the antenna.", log: true)
+                return
+            }
+            if MfCommand.magicKind(detectOut) != .plain {
                 self.toast(.error, "That's a magic card", "Place a genuine Bambu tag — clones can't be shared."); return
             }
             if self.shareQueue.contains(where: { $0.uid.caseInsensitiveCompare(uid) == .orderedSame }) {
@@ -609,36 +825,51 @@ final class AppModel: ObservableObject {
             let dir = Pm3.homeDirectory
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
-            // Clear any stale dump files for this UID. The client appends -001,
-            // -002… when a file already exists, so without this we'd read back an
-            // old (possibly empty) dump instead of the one we just made.
-            if let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) {
-                for n in names where n.hasPrefix("hf-mf-\(uid)-dump")
-                    && (n.hasSuffix(".bin") || n.hasSuffix(".json") || n.hasSuffix(".eml")) {
-                    try? FileManager.default.removeItem(at: dir.appendingPathComponent(n))
-                }
-            }
-
             let keyURL = dir.appendingPathComponent("hf-mf-\(uid)-key.bin")
             try? keyData.write(to: keyURL)
-
-            self.captureStatus = "Reading \(uid)…"
-            _ = await self.clientRun(label: "Dump \(uid)", client: client, port: port,
-                                     [MfCommand.dumpWithKeys(keyPath: keyURL.path)], timeout: 60)
-
             let dumpURL = dir.appendingPathComponent("hf-mf-\(uid)-dump.bin")
             let jsonURL = dir.appendingPathComponent("hf-mf-\(uid)-dump.json")
-            guard let data = try? Data(contentsOf: dumpURL), data.count == 1024 else {
-                self.toast(.error, "Couldn't read the tag",
-                           "No dump was produced. Make sure a genuine Bambu tag is flat on the reader.", log: true)
-                return
+
+            // A dump is good only if it actually carries this tag's UID and its key
+            // data blocks (material, type, colour); collision chatter in the log
+            // doesn't matter if the data came through.
+            func isComplete(_ d: Data) -> Bool {
+                guard d.count == 1024 else { return false }
+                let block0 = Array(d.prefix(4)).map { String(format: "%02X", $0) }.joined()
+                guard block0.caseInsensitiveCompare(uid) == .orderedSame else { return false }
+                let hasData: (Int) -> Bool = { off in d.subdata(in: off..<(off + 16)).contains { $0 != 0 } }
+                return hasData(32) && hasData(64) && hasData(80)   // material, type, colour+weight
             }
-            // A failed authentication leaves an all-zero dump, so confirm block 0
-            // actually carries this tag's UID before trusting it.
-            let block0UID = Array(data.prefix(4)).map { String(format: "%02X", $0) }.joined()
-            guard block0UID.caseInsensitiveCompare(uid) == .orderedSame else {
-                self.toast(.error, "Couldn't read the tag",
-                           "The keys didn't authenticate — block 0 came back empty. Make sure it's a genuine Bambu tag.", log: true)
+
+            // Retry a couple of times: a flaky/weakly-coupled tag often completes
+            // on a second pass. Stops as soon as a full dump comes through, so a
+            // clean tag adds no extra time.
+            var data: Data? = nil
+            var lastCollided = false
+            for attempt in 1...3 {
+                self.captureStatus = attempt == 1 ? "Reading \(uid)…" : "Reading \(uid) — try \(attempt)…"
+                // Clear stale dump files so the client writes the exact name we read
+                // back (it appends -001, -002… when one already exists).
+                if let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) {
+                    for n in names where n.hasPrefix("hf-mf-\(uid)-dump")
+                        && (n.hasSuffix(".bin") || n.hasSuffix(".json") || n.hasSuffix(".eml")) {
+                        try? FileManager.default.removeItem(at: dir.appendingPathComponent(n))
+                    }
+                }
+                let dumpRun = await self.clientRun(label: "Dump \(uid) (try \(attempt))", client: client, port: port,
+                                                   [MfCommand.dumpWithKeys(keyPath: keyURL.path)], timeout: 60)
+                lastCollided = dumpRun.output.lowercased().contains("multiple tags")
+                    || dumpRun.output.lowercased().contains("collision")
+                if let d = try? Data(contentsOf: dumpURL), isComplete(d) { data = d; break }
+                if attempt < 3 { try? await Task.sleep(nanoseconds: 300_000_000) }
+            }
+            guard let data else {
+                self.toast(.error,
+                           lastCollided ? "More than one tag in range" : "Read came back incomplete",
+                           lastCollided
+                             ? "The reader sees more than one tag — move any others away (including queued tags near the reader), leaving just this one flat on the antenna."
+                             : "The tag isn't coupling well — some blocks wouldn't read after a few tries. Lay it flat and dead-centre on the antenna (not angled or on the edge) and try again.",
+                           log: true)
                 return
             }
 
@@ -649,7 +880,8 @@ final class AppModel: ObservableObject {
             let jsonData = try? Data(contentsOf: jsonURL)
             let item = QueuedTag(uid: uid, category: read.category, type: read.type, rgb: read.rgb,
                                  grams: read.grams, made: read.made,
-                                 colour: read.suggestedNames.first ?? "",
+                                 // Auto-name only on an exact RGB match for this type; else blank.
+                                 colour: self.colourName(category: read.category, type: read.type, rgb: read.rgb) ?? "",
                                  suggestedNames: read.suggestedNames,
                                  dumpData: data, keyData: keyData, jsonData: jsonData)
             self.shareQueue.append(item)
@@ -657,13 +889,28 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Submit the whole queue as one pull request.
+    /// Submit the whole queue as one pull request. Loads the token lazily, and if
+    /// there's none saved, opens the Connect-GitHub sheet instead of failing.
     func submitQueue() {
         guard !shareQueue.isEmpty else { return }
-        guard let token else { toast(.error, "No GitHub token", "Add a token in Settings to open a pull request."); return }
         if let unnamed = shareQueue.first(where: { $0.colour.trimmingCharacters(in: .whitespaces).isEmpty }) {
             toast(.error, "Name every colour", "UID \(unnamed.uid) still needs a colour name."); return
         }
+        ensureGitHubToken()                       // first Keychain read, in context
+        guard token != nil else { showGitHubConnect = true; return }
+        performSubmit()
+    }
+
+    /// Save the token the user just entered in the Connect sheet, then submit.
+    func saveTokenAndSubmit(_ raw: String) {
+        setGitHubToken(raw)
+        showGitHubConnect = false
+        guard token != nil else { toast(.error, "No token entered"); return }
+        performSubmit()
+    }
+
+    private func performSubmit() {
+        guard let token, !shareQueue.isEmpty else { return }
         submitting = true
         Task {
             do {
@@ -677,6 +924,13 @@ final class AppModel: ObservableObject {
                     + shareQueue.map { "- \($0.category) · \($0.type) · \($0.colour) — UID \($0.uid)" }.joined(separator: "\n")
                 let result = try await GitHubPR.submit(upstream: Contribute.upstream, files: files,
                                                        title: title, body: body, token: token)
+                // Keep the tags we own in My tags so there's no need to re-clone them.
+                for q in self.shareQueue {
+                    self.written.markShared(uid: q.uid,
+                                            filament: "\(q.type) · \(q.colour)", rgb: q.rgb,
+                                            category: q.category, type: q.type)
+                }
+                self.writtenUIDs = self.written.uids
                 self.submitting = false
                 self.shareQueue.removeAll()
                 self.showShareDrawer = false

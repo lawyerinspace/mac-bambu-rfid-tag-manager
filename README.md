@@ -36,7 +36,8 @@ That's it — **Filament Tags** will open from `/Applications`.
 2. Installs the **Swift toolchain** (Xcode command line tools).
 3. Installs the **Proxmark3 client** (`RfidResearchGroup/proxmark3`).
 4. Builds the app with `build-app.sh`.
-5. Copies `FilamentTags.app` to `/Applications` and launches it.
+5. Moves `FilamentTags.app` to `/Applications`, launches it, and moves the
+   downloaded source folder to the Trash (the app is self-contained).
 
 It's safe to re-run — it skips anything already installed.
 
@@ -122,8 +123,6 @@ Based on the community [WriteTags guide](https://github.com/queengooborg/Bambu-L
 | **Gen 2 CUID** | ⚠️ Unreliable | Still written with `restore`, but the app warns: the AMS can overwrite block 0 ("winky face") and brick the tag. |
 | **Gen 1** | ❌ Not compatible | Blocked — the AMS rejects Gen 1 (0x40 unlock check). |
 | **Gen 3** | ❔ Untested | Not auto-written. |
-
-The best source for Gen 4 FUID tags is http://randware.us/.
 
 The bottom bar badges each detected card (green = works, orange = unreliable, red
 = not compatible). The `…` menu lets you force a specific method if detection is

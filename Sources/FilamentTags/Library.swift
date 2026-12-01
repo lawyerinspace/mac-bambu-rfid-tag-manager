@@ -182,6 +182,20 @@ enum Catalogue {
         }
     }
 
+    /// Colour groups matching a search, across every material and type.
+    static func searchGroups(_ entries: [Filament], onlyFull: Bool, query: String) -> [ColorGroup] {
+        let matched = filter(entries, onlyFull: onlyFull, query: query)
+        var byKey: [String: [Filament]] = [:]
+        for f in matched { byKey["\(f.materialLabel)|\(f.typeLabel)|\(f.colorKey)", default: []].append(f) }
+        return byKey.values.compactMap { tags -> ColorGroup? in
+            guard let first = tags.first else { return nil }
+            let sorted = tags.sorted { ($0.made ?? "") > ($1.made ?? "") }
+            return ColorGroup(material: first.materialLabel, type: first.typeLabel, color: first.color,
+                              note: first.note, tags: sorted, rgb: first.rgb)
+        }
+        .sorted { caseless("\($0.type) \($0.displayColor)", "\($1.type) \($1.displayColor)") }
+    }
+
     /// Colour groups for one material+type.
     static func colorGroups(_ entries: [Filament], material: String, type: String,
                             onlyFull: Bool, query: String) -> [ColorGroup] {
